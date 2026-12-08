@@ -125,12 +125,12 @@ def test_tick_camera_schema_rejects_deprecated_control():
         parse_request(prompt, sampling, height=32, width=32)
 
 
-def test_rejects_data_parallel_replicas(monkeypatch):
+def test_rejects_data_parallel_replicas(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sparkstreamer.serving.pipeline.get_local_device", lambda: torch.device("cpu")
     )
     config = OmniDiffusionConfig(
-        model="unused",
+        model=str(tmp_path),
         num_gpus=2,
         parallel_config=DiffusionParallelConfig(data_parallel_size=2),
     )

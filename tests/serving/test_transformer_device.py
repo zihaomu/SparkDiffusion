@@ -39,7 +39,7 @@ def _native_worker(rank: int, rendezvous: str, world_size: int = 1, output_root:
     device = torch.device("cuda", rank)
     current_omni_platform.set_device(device)
     od_config = OmniDiffusionConfig(
-        model="sparkstreamer-h3-tiny",
+        model=str(Path(rendezvous).parent),
         model_class_name="SparkStreamerH3Pipeline",
         dtype=torch.bfloat16,
         tf_model_config=TransformerConfig.from_dict(
@@ -148,8 +148,11 @@ def _native_worker(rank: int, rendezvous: str, world_size: int = 1, output_root:
 
 
 def test_real_native_transformer_predicts_and_commits_bounded_history(tmp_path, monkeypatch):
-    if not current_omni_platform.is_cuda() or current_omni_platform.get_device_count() < 1:
-        pytest.skip("requires CUDA")
+    supported = current_omni_platform.is_cuda() or current_omni_platform.is_rocm()
+    if not supported or current_omni_platform.get_device_count() < 1:
+        pytest.skip("requires a CUDA or ROCm GPU")
+    # pytest's importlib mode names this worker serving.test_transformer_device.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     monkeypatch.setenv("DIFFUSION_ATTENTION_BACKEND", "TORCH_SDPA")
     process = mp.spawn(_native_worker, args=(str(tmp_path / "rendezvous"),), nprocs=1, join=False)
     try:

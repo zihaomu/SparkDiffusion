@@ -135,3 +135,26 @@ def test_missing_vae_shard_is_reported(tmp_path):
         conversion.vae_weight_files(sharded)
     with pytest.raises(FileNotFoundError, match="No VisualVAE weights"):
         conversion.vae_weight_files(tmp_path)
+
+
+def test_merged_components_only_needs_no_base_dit_weights(tmp_path):
+    source, vae, _, _ = _vae_fixture(tmp_path, sharded=True)
+    base = vae.parent
+    for name in (
+        "transformer/config.json", "text_encoder/config.json", "audio_vae/config.json",
+        "audio_vae/diffusion_pytorch_model.safetensors", "processor/preprocessor_config.json",
+        "scheduler/scheduler_config.json", "audio_scheduler/scheduler_config.json", "tokenizer/tokenizer.json",
+    ):
+        path = base / name
+        path.parent.mkdir(exist_ok=True)
+        path.touch()
+    (base / "text_encoder/model.safetensors.index.json").write_text('{"weight_map":{"weight":"shard.safetensors"}}')
+    output = tmp_path / "bundle"
+    with pytest.raises(FileNotFoundError, match="shard.safetensors"):
+        conversion.repair_vae_bundle(source, base, output, merged_components_only=True)
+    assert not output.exists()
+    (base / "text_encoder/shard.safetensors").touch()
+    conversion.repair_vae_bundle(source, base, output, merged_components_only=True)
+    assert (output / "text_encoder").resolve() == base / "text_encoder"
+    assert (output / "vae/diffusion_pytorch_model.safetensors").is_file()
+    assert not (output / "COMPLETE.json").exists()  # Reserved for complete base models.

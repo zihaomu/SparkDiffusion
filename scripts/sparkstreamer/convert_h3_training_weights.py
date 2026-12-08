@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -258,16 +259,11 @@ def corrected_vae_decoder(source, baseline, config):
     }
 
 
-def repair_vae_bundle(source, base, output):
-    if output.exists():
-        raise FileExistsError(f"Refusing to overwrite existing model: {output}")
-    if not (base / "COMPLETE.json").is_file():
-        raise ValueError(f"Missing complete baseline model: {base}")
+def write_corrected_vae(source, base, output):
     config = read_json(base / "vae/config.json")
     weights, report = corrected_vae_decoder(
         source, base / "vae", config
     )
-    output.mkdir()
     vae = output / "vae"
     vae.mkdir()
     shutil.copyfile(base / "vae/config.json", vae / "config.json")
@@ -277,11 +273,6 @@ def repair_vae_bundle(source, base, output):
         for name, value in weights.items():
             if not torch.equal(value, saved.get_tensor(name)):
                 raise ValueError(f"Serialized VisualVAE tensor differs: {name}")
-    for name in (
-        "transformer", "audio_vae", "scheduler", "audio_scheduler",
-        "text_encoder", "processor", "tokenizer",
-    ):
-        (output / name).symlink_to((base / name).resolve(), target_is_directory=True)
     report.update({
         "schema": "sparkstreamer.h3-vae-decoder-conversion.v1",
         "status": "converted_pending_cli_verification",
@@ -291,11 +282,41 @@ def repair_vae_bundle(source, base, output):
         "preencoded_data_modified": False,
     })
     write_json(output / "vae-conversion-manifest.json", report)
-    write_json(output / "COMPLETE.json", {
-        "status": report["status"],
-        "vae_manifest_sha256": sha256(output / "vae-conversion-manifest.json"),
-        "base_complete_sha256": sha256(base / "COMPLETE.json"),
-    })
+    return report
+
+
+def repair_vae_bundle(source, base, output, *, merged_components_only=False):
+    if output.exists():
+        raise FileExistsError(f"Refusing to overwrite existing model: {output}")
+    if merged_components_only:
+        encoder = base / "text_encoder"
+        index = read_json(encoder / "model.safetensors.index.json")
+        required = [encoder / shard for shard in set(index["weight_map"].values())]
+        required.extend(base / name for name in (
+            "transformer/config.json", "audio_vae/config.json", "audio_vae/diffusion_pytorch_model.safetensors",
+            "scheduler/scheduler_config.json", "audio_scheduler/scheduler_config.json", "text_encoder/config.json",
+            "processor/preprocessor_config.json", "tokenizer/tokenizer.json",
+        ))
+        for path in required:
+            if not path.is_file():
+                raise FileNotFoundError(path)
+    elif not (base / "COMPLETE.json").is_file():
+        raise ValueError(f"Missing complete baseline model: {base}")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+        bundle = Path(staging) / "bundle"
+        bundle.mkdir()
+        report = write_corrected_vae(source, base, bundle)
+        for name in ("transformer", "audio_vae", "scheduler", "audio_scheduler", "text_encoder", "processor", "tokenizer"):
+            (bundle / name).symlink_to((base / name).resolve(), target_is_directory=True)
+        if not merged_components_only:
+            write_json(bundle / "COMPLETE.json", {
+                "status": report["status"],
+                "vae_manifest_sha256": sha256(bundle / "vae-conversion-manifest.json"),
+                "base_complete_sha256": sha256(base / "COMPLETE.json"),
+            })
+        bundle.rename(output)
     print(f"COMPLETE_VAE_DECODER_CONVERSION {output}", flush=True)
 
 
@@ -637,6 +658,8 @@ def main():
         "MiniMax-H3 download (a sharded vae/ is read through its index)",
     )
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--merged-components-only", action="store_true",
+                        help="prepare the base components for --merged using the official Diffusers layout")
     parser.add_argument("--reference-repo", type=Path, default=DEFAULT_REFERENCE)
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--verify-stage", type=Path)
@@ -654,6 +677,11 @@ def main():
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     torch.set_num_threads(8)
+    if args.merged_components_only:
+        if args.repair_vae_output or args.verify_stage or args.skip_verify:
+            parser.error("--merged-components-only cannot be combined with full-model conversion switches")
+        repair_vae_bundle(args.source.resolve(), args.compat.resolve(), args.output.resolve(), merged_components_only=True)
+        return
     if args.repair_vae_output:
         repair_vae_bundle(args.source.resolve(), args.output.resolve(), args.repair_vae_output.resolve())
         return

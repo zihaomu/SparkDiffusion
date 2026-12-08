@@ -159,10 +159,14 @@ def prepare_camera(
     bottom = views.new_tensor((0, 0, 0, 1)).expand_as(views[..., 3, :])
     rotation = views[..., :3, :3]
     identity = torch.eye(3, dtype=views.dtype, device=views.device).expand_as(rotation)
+    # The scalar triple product is the 3x3 determinant, including on ROCm
+    # images built without CPU LAPACK. Request validation runs on the host.
+    row0, row1, row2 = rotation.unbind(-2)
+    determinant = (torch.linalg.cross(row0, row1) * row2).sum(-1)
     if (
         not torch.allclose(views[..., 3, :], bottom, atol=1e-4, rtol=0)
         or not torch.allclose(rotation.transpose(-1, -2) @ rotation, identity, atol=1e-4, rtol=0)
-        or not torch.allclose(torch.linalg.det(rotation), views.new_ones(views.shape[:2]), atol=1e-4, rtol=0)
+        or not torch.allclose(determinant, views.new_ones(views.shape[:2]), atol=1e-4, rtol=0)
     ):
         raise ValueError("camera c2w must contain proper rigid transforms with no scale or axis flip")
 

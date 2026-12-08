@@ -119,6 +119,8 @@ def _completed_case(path: Path, identity: dict, request: dict, *, save_latents: 
     if not path.is_file():
         return False
     previous = json.loads(path.read_text())
+    if "raw_image_sha256" in request and "request" not in previous:
+        raise ValueError(f"{path}: older result has no raw input fingerprints; select another --output-dir")
     if "request" not in previous and (request["width"], request["height"]) != (_DEFAULT_WIDTH, _DEFAULT_HEIGHT):
         raise ValueError(f"{path}: older result has no dimensions to verify this resolution; select another --output-dir")
     if (
@@ -163,6 +165,8 @@ def _provider(choice: str, device) -> str:
 
     if choice != "auto":
         return choice
+    if torch.version.hip is not None:
+        return "triton"
     return "auto" if torch.cuda.get_device_capability(device)[0] == 12 else "triton"
 
 
@@ -202,7 +206,11 @@ def main() -> int:
     parser.add_argument("--weights", default="live", choices=["live", "ema"],
                         help="live (adapter.pt, the released model; default) or ema (ema.pt)")
     parser.add_argument("--plan", required=True, help="the long-video plan json (rows with key, num_frames, fps)")
-    parser.add_argument("--cases", required=True, help="prepared <work_dir>/cases directory")
+    parser.add_argument("--cases", required=True, help="root containing one directory per plan key")
+    parser.add_argument(
+        "--raw-cases", action="store_true",
+        help="encode first.png and the plan caption at inference time; read the camera trajectory from camera.json",
+    )
     parser.add_argument(
         "--frames",
         default="source",
@@ -280,9 +288,10 @@ def main() -> int:
         raise SystemExit(f"{args.plan}: a nonempty JSON row array is required")
     cases = Path(args.cases)
     out = Path(args.output_dir)
-    missing = [row["key"] for row in rows if not (cases / row["key"] / "READY.json").is_file()]
+    files = ("first.png", "camera.json") if args.raw_cases else ("READY.json",)
+    missing = [cases / row["key"] / name for row in rows for name in files if not (cases / row["key"] / name).is_file()]
     if missing:
-        raise SystemExit(f"cases not prepared under {cases}: {missing[:4]} (run the native prepare phase)")
+        raise SystemExit(f"missing case inputs: {', '.join(str(path) for path in missing[:4])}")
 
     import torch
     from PIL import Image
@@ -308,7 +317,7 @@ def main() -> int:
     device = torch.device("cuda", local_rank)
     torch.set_num_threads(32 if rank == 0 else 1)
     current_omni_platform.set_device(device)
-    if args.opt == "on" and torch.cuda.get_device_capability(device)[0] == 9:
+    if args.opt == "on" and torch.version.hip is None and torch.cuda.get_device_capability(device)[0] == 9:
         os.environ.setdefault("SPARKSTREAMER_BSA_TMA", "1")
         _sync_serving_env_flags()
     from sparkstreamer.serving import register as _register_serving
@@ -468,7 +477,8 @@ def main() -> int:
                     "quantization": quantization,
                     "provider": provider,
                 }
-                ready = json.loads((case / "READY.json").read_text())
+                ready = {} if args.raw_cases else json.loads((case / "READY.json").read_text())
+                caption = (row if args.raw_cases else ready["row"]).get("caption") or key
                 fps = None
                 if args.output_type != "latent":
                     fps = float(row.get("fps", 24)) if args.fps_policy == "source" else 24.0
@@ -483,7 +493,12 @@ def main() -> int:
                 }
                 completed = out / f"{key}.json"
                 def check_completed():
-                    request["condition_sha256"] = _verified_condition_sha256(case, ready)
+                    if args.raw_cases:
+                        request["raw_image_sha256"] = file_sha256(case / "first.png")
+                        request["raw_camera_sha256"] = file_sha256(case / "camera.json")
+                        request["caption"] = caption
+                    else:
+                        request["condition_sha256"] = _verified_condition_sha256(case, ready)
                     identity["history_sha256"] = file_sha256(history_path) if args.history != "self" else None
                     return _completed_case(completed, identity, request, save_latents=args.save_latents)
 
@@ -499,17 +514,17 @@ def main() -> int:
                         print(f"[vllm-infer] {index}/{len(rows)} {key}: done before, skipped", flush=True)
                     continue
                 image = Image.open(case / "first.png").convert("RGB")
-                extra_args = {
-                    "sparkstreamer_condition": str(case / "condition.safetensors"),
-                    "sparkstreamer_history": args.history,
-                }
+                extra_args = {"sparkstreamer_history": args.history}
+                if args.raw_cases:
+                    extra_args["camera"] = json.loads((case / "camera.json").read_text())
+                else:
+                    extra_args["sparkstreamer_condition"] = str(case / "condition.safetensors")
                 if args.history != "self":
                     extra_args["sparkstreamer_history_path"] = str(history_path)
                 sampling = OmniDiffusionSamplingParams(
                     height=args.height, width=args.width, num_frames=frames, num_inference_steps=args.steps,
                     guidance_scale=1.0, seed=seed, fps=24, output_type=args.output_type, extra_args=extra_args,
                 )
-                caption = ready["row"].get("caption") or key
                 batch = DiffusionRequestBatch([OmniDiffusionRequest(
                     prompt={"prompt": caption, "multi_modal_data": {"image": image}},
                     sampling_params=sampling, request_id=f"h3-{key}")])

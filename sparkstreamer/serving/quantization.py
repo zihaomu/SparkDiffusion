@@ -332,11 +332,11 @@ def _row_absmax_kernel(X, OUT, M, K, BOUND: tl.constexpr, BM: tl.constexpr, BK: 
 
 
 def native_supported(device: torch.device | None = None) -> bool:
-    return torch.cuda.get_device_capability(device)[0] >= 10
+    return torch.version.hip is None and torch.cuda.get_device_capability(device)[0] >= 10
 
 
 def fp8_hopper_supported(device: torch.device | None = None) -> bool:
-    if device is not None and device.type != "cuda":
+    if torch.version.hip is not None or (device is not None and device.type != "cuda"):
         return False
     return (8, 9) <= torch.cuda.get_device_capability(device) < (10, 0)
 
@@ -421,7 +421,7 @@ def _fp8_per_token_quant_kernel(X, OUT, SCALE, M, K, BM: tl.constexpr, BK: tl.co
 def quantize_fp8_per_token(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     x = x.contiguous()
     m, k = x.shape
-    if x.is_cuda and torch.cuda.get_device_capability(x.device) >= (8, 9):
+    if x.is_cuda and torch.version.hip is None and torch.cuda.get_device_capability(x.device) >= (8, 9):
         out = torch.empty((m, k), device=x.device, dtype=torch.float8_e4m3fn)
         scale = torch.empty((m, 1), device=x.device, dtype=torch.float32)
         if k <= 8192:
@@ -506,7 +506,9 @@ def mxfp8_gemm(a_codes, a_scales, w_codes, w_scales, *, out_dtype=torch.bfloat16
     if w_codes.shape[1] != K or a_scales.shape != (M, K // 32) or w_scales.shape != (N, K // 32):
         raise ValueError("MXFP8 GEMM operand shapes disagree")
     if K % bk:
-        raise ValueError(f"MXFP8 GEMM needs K % {bk} == 0, got K={K}")
+        if config is not None or native:
+            raise ValueError(f"MXFP8 GEMM needs K % {bk} == 0, got K={K}")
+        bk = _pick_bk(K, (bk, 32))
     c = torch.empty((M, N), device=a_codes.device, dtype=out_dtype)
     _mxfp8_gemm_kernel[(triton.cdiv(M, bm) * triton.cdiv(N, bn),)](
         a_codes, a_scales, w_codes, w_scales, c, M, N, K,
@@ -616,6 +618,12 @@ def _select_backend(device: torch.device) -> str:
         raise ValueError(f"SPARKSTREAMER_QAT_GEMM={choice!r}; expected one of {_GEMM_BACKENDS}")
     if device.type != "cuda":
         raise ValueError("packed QAT GEMM needs a CUDA device; there is no CPU backend")
+
+    if torch.version.hip is not None:
+        arch = torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+        if choice == "emulate" or (choice == "auto" and arch == "gfx1201"):
+            return "emulate"
+        raise ValueError(f"SPARKSTREAMER_QAT_GEMM={choice!r} has no supported ROCm backend on {arch}")
 
     major = torch.cuda.get_device_capability(device)[0]
     if choice == "auto":

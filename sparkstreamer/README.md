@@ -243,6 +243,7 @@ and whether to enable the fast path (cached condition K/V, fused RoPE + PRoPE).
 | Profile | Hardware, length | Route |
 | --- | --- | --- |
 | A | 1x RTX 5090 (32 GiB), 158 frames | Single card: weights and KV streamed from the host |
+| A (ROCm) | 1x AMD Radeon AI PRO R9700, 158 frames | Packed MXFP8, Triton RoLA and CPU offload. [Setup and measurements](../docs/rocm.md) |
 | B | 4x RTX 5090, 158 frames | Tensor parallel, tile-parallel VAE decode, fast path |
 | C | 4x RTX 5090, 481 frames (20 s) | Profile B with two-phase VAE decode |
 | D | 4x H100 / H200, 481 or 719 frames | Tensor parallel, SM90 TMA sparse kernel, FP8 GEMM |

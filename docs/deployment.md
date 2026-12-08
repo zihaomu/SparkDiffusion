@@ -198,6 +198,8 @@ path off, and the multi-GPU path keeps weights resident and uses the fast path.
 
 ### 4.1 Recipe A: single GPU, low memory (e.g. one 32 GB RTX 5090)
 
+For a single AMD Radeon AI PRO R9700 (gfx1201), see the [ROCm installation, 158-frame run and resource measurements](rocm.md).
+
 Requirements:
 
 - **Packed, pre-merged QAT weights** (`weight_codes` / `weight_scales` on

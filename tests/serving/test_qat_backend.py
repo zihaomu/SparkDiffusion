@@ -16,6 +16,7 @@ def _clear_switch(monkeypatch):
 def _patch(monkeypatch, capability, *, native=None, fp8=None):
     import sparkstreamer.serving.quantization as qk
 
+    monkeypatch.setattr(torch.version, "hip", None)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: capability)
     monkeypatch.setattr(
         qk, "native_supported", lambda *a, **k: native if native is not None else capability[0] >= 10
@@ -119,7 +120,7 @@ def test_fp8_bridge_hands_both_kernels_a_column_major_weight(monkeypatch):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9),
+    torch.version.hip is not None or not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9),
     reason="the per-tensor FP8 GEMM needs an SM89+ card",
 )
 def test_fp8_bridge_reproduces_the_mxfp8_product():

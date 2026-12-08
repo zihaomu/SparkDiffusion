@@ -79,6 +79,13 @@ def test_legacy_record_rejects_unverifiable_resolution(tmp_path):
         _completed_case(path, {}, request, save_latents=False)
 
 
+def test_legacy_record_cannot_skip_raw_input(tmp_path):
+    path = tmp_path / "case.json"
+    path.write_text("{}")
+    with pytest.raises(ValueError, match="raw input fingerprints"):
+        _completed_case(path, {}, {"raw_image_sha256": "abc"}, save_latents=False)
+
+
 def test_verify_condition_against_bytes_even_when_receipt_exists(tmp_path):
     path = tmp_path / "condition.safetensors"
     path.write_bytes(b"first condition")

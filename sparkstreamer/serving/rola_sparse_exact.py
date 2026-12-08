@@ -174,7 +174,7 @@ def block_sparse_attention_lut(
     k_flat = key.contiguous().view(batch * heads, key_rows, dim)
     v_flat = value.contiguous().view(batch * heads, key_rows, dim)
     lut_flat = lut.contiguous().view(batch * heads, n_query_blocks, maxk)
-    if _TMA and block_size in (64, 128) and torch.cuda.get_device_capability(query.device)[0] == 9:
+    if _TMA and torch.version.hip is None and block_size in (64, 128) and torch.cuda.get_device_capability(query.device)[0] == 9:
         from .hopper_kernels import block_sparse_attention_tma
 
         tma_warps = int(_WARPS_OVERRIDE) if _WARPS_OVERRIDE else (num_warps or (8 if block_size >= 128 else 4))

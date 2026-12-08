@@ -409,7 +409,7 @@ def test_fp8_per_token_quant_1pass_compiles_for_sm90(block_k):
 
 
 @pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.get_device_capability(0) < (8, 9),
+    torch.version.hip is not None or not torch.cuda.is_available() or torch.cuda.get_device_capability(0) < (8, 9),
     reason="SM89+ GPU required for Triton fp8e4nv execution",
 )
 @pytest.mark.parametrize("k", [3584, 5376, 8192])
